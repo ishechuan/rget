@@ -1,0 +1,48 @@
+[package]
+name = "rget"
+version = "0.1.0"
+edition = "2024"
+description = "A concurrent HTTP downloader for learning Rust"
+authors = ["luke"]
+
+[dependencies]
+# CLI 参数解析 - 使用 derive 宏简化配置
+clap = { version = "4.5", features = ["derive"] }
+
+# HTTP 客户端 - rustls-tls 提供 TLS 支持
+reqwest = { version = "0.12", features = ["rustls-tls", "stream"], default-features = false }
+
+# 异步运行时 - full 包含所有常用功能
+tokio = { version = "1.42", features = ["full"] }
+
+# 自定义错误类型 - 使用 Error derive 宏
+thiserror = "2.0"
+
+# 错误上下文 - 为 Result 添加上下文信息
+anyhow = "1.0"
+
+# 进度条显示
+indicatif = "0.17"
+
+# 字节缓冲处理
+bytes = "1.9"
+
+# URL 解析
+url = "2.5"
+
+# 异步文件操作
+tokio-util = { version = "0.7", features = ["io"] }
+
+# 文件路径处理
+path-absolutize = "3.1"
+
+# 异步流处理
+futures = "0.3"
+
+[dev-dependencies]
+# HTTP mock 服务器用于测试
+wiremock = "0.6"
+# 测试辅助工具
+tokio-test = "0.4"
+# 临时文件处理（用于测试）
+tempfile = "3.16"
