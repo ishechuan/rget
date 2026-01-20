@@ -13,25 +13,20 @@
 ### 高级功能
 - **自定义并发数** - 通过 `-c` 参数控制并发连接数
 - **自定义输出路径** - 通过 `-o` 参数指定保存位置
-- **限速功能** - 可选的下载速度限制
-- **文件校验** - 支持下载完成后进行 SHA256 校验
 
 ## 涉及的 Rust 核心概念
-
-### 并发编程
-- **线程 (std::thread)** - 使用多线程并发下载
-- **消息传递 (std::sync::mpsc)** - 线程间通信
-- **同步原语**
-  - `Mutex<T>` - 互斥锁，保护共享数据
-  - `Arc<T>` - 原子引用计数，多线程共享所有权
-  - `RwLock<T>` - 读写锁
-  - `Condvar` - 条件变量
 
 ### 异步编程 (tokio)
 - **async/await** - 异步函数语法
 - **Future** - 异步计算的核心抽象
-- **Task** - 轻量级异步任务
-- **Runtime** - 异步运行时
+- **Task** - 轻量级异步任务 (`tokio::spawn`)
+- **Runtime** - 异步运行时 (`#[tokio::main]`)
+- **Stream** - 异步迭代器 (`futures::StreamExt`)
+- **mpsc Channel** - 多生产者单消费者通道
+
+### 并发编程
+- **Mutex<T>** - 互斥锁，保护共享数据
+- **Arc<T>** - 原子引用计数，多线程共享所有权
 
 ### 网络编程
 - **HTTP 客户端** - 使用 reqwest 发起请求
@@ -58,9 +53,6 @@ rget -o /tmp/file.zip https://example.com/file.zip
 # 断点续传（自动检测）
 rget https://example.com/file.zip
 # 中断后再次执行相同命令即可恢复
-
-# 限速（每秒最多 1MB）
-rget --limit 1M https://example.com/file.zip
 ```
 
 ## 安装

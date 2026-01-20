@@ -49,6 +49,7 @@ use crate::client::HttpClient;
 use crate::config::DownloadConfig;
 use crate::error::{DownloadError, Result};
 use crate::progress::DownloadProgress;
+use crate::resume::ResumeManager;
 
 /// 下载器
 ///
@@ -140,12 +141,13 @@ impl Downloader {
     /// # 流程
     /// ```text
     /// 1. 检查服务器 → 支持 Range? 文件大小?
-    /// 2. 创建文件 → 预分配空间
-    /// 3. 创建块列表 → 根据文件大小和块大小
-    /// 4. 启动 Workers → 根据并发数
-    /// 5. 分发任务 → 通过 channel
-    /// 6. 收集结果 → 每个 Worker 返回下载的块
-    /// 7. 写入文件 → 随机写入对应位置
+    /// 2. 检查断点续传 → 是否需要恢复?
+    /// 3. 创建/打开文件 → 预分配空间
+    /// 4. 创建块列表 → 根据文件大小和块大小
+    /// 5. 启动 Workers → 根据并发数
+    /// 6. 分发任务 → 通过 channel
+    /// 7. 收集结果 → 每个 Worker 返回下载的块
+    /// 8. 写入文件 → 随机写入对应位置
     /// ```
     pub async fn download(&mut self) -> Result<()> {
         // 1. 检查服务器
@@ -159,30 +161,75 @@ impl Downloader {
             return self.download_simple().await;
         }
 
-        // 3. 创建文件
-        let mut file = self.create_file(file_size).await?;
+        // 3. 断点续传检查
+        let resume_manager = ResumeManager::new(&self.config.output);
+        let mut start_offset = 0u64;
 
-        // 4. 创建下载块
+        if self.config.resume {
+            match resume_manager.check_resume().await {
+                Ok(Some(downloaded)) => {
+                    start_offset = downloaded;
+                    if start_offset > 0 {
+                        eprintln!("Resuming download from byte {}", start_offset);
+                    }
+                }
+                Ok(None) => {
+                    // 没有可恢复的下载，从头开始
+                }
+                Err(e) => {
+                    eprintln!("Resume check failed: {}, starting fresh", e);
+                }
+            }
+        }
+
+        // 4. 创建文件（如果需要）
+        let mut file = if start_offset > 0 && self.config.output.exists() {
+            // 打开已存在的文件继续写入
+            let f = File::open(&self.config.output).await?;
+            // 确保文件大小正确
+            f.set_len(file_size).await?;
+            f
+        } else {
+            // 创建新文件
+            self.create_file(file_size).await?
+        };
+
+        // 5. 创建下载块（只创建需要下载的块）
         let chunks = create_chunks(file_size, self.config.chunk_size);
 
+        // 过滤掉已经下载的块
+        let chunks_to_download: Vec<_> = chunks
+            .into_iter()
+            .filter(|chunk| {
+                let chunk_end = (chunk.index as u64 + 1) * self.config.chunk_size;
+                chunk_end > start_offset
+            })
+            .collect();
+
+        // 如果所有块都已下载，直接完成
+        if chunks_to_download.is_empty() {
+            self.progress.finish();
+            println!("\nDownloaded: {} (already complete)", self.config.output.display());
+            return Ok(());
+        }
+
         // 根据实际块数调整并发数
-        let concurrent = self.config.concurrent.min(chunks.len());
-        if concurrent < chunks.len() {
+        let concurrent = self.config.concurrent.min(chunks_to_download.len());
+        if concurrent < chunks_to_download.len() {
             eprintln!(
                 "Warning: Reducing concurrent downloads from {} to {} (file has only {} chunks)",
-                self.config.concurrent, concurrent, chunks.len()
+                self.config.concurrent, concurrent, chunks_to_download.len()
             );
         }
 
-        // 5. 创建任务列表并使用 futures 进行并发下载
-        // 生产环境可以使用 channel + worker 模式
+        // 6. 创建任务列表并使用 futures 进行并发下载
         let progress = self.progress.state();
         let client = self.client.clone();
         let url = self.config.url.clone();
 
         // 收集所有下载任务
         let mut tasks = Vec::new();
-        for chunk in chunks {
+        for chunk in chunks_to_download {
             let task = ChunkTask {
                 url: url.clone(),
                 chunk,
@@ -190,7 +237,7 @@ impl Downloader {
             tasks.push(task);
         }
 
-        // 使用 buffer_unlimit 控制并发数
+        // 使用 buffer_unlimited 控制并发数
         let mut results = Vec::new();
         let mut task_stream = futures::stream::iter(tasks).map(|task| {
             let client = client.clone();
@@ -320,5 +367,75 @@ mod tests {
 
         // 块数 < 并发数
         assert_eq!(concurrent.min(2), 2);
+    }
+
+    #[tokio::test]
+    async fn test_create_file_creates_parent_dirs() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("subdir").join("test.txt");
+
+        let config = DownloadConfig {
+            url: "https://example.com/file.zip".to_string(),
+            output: file_path.clone(),
+            concurrent: 4,
+            chunk_size: 1024,
+            limit: None,
+            resume: true,
+            show_progress: false,
+        };
+
+        let downloader = Downloader::new(config);
+
+        // 创建文件（父目录应该自动创建）
+        let _file = downloader.create_file(1024).await.unwrap();
+
+        assert!(file_path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_create_file_zero_size() {
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("empty.txt");
+
+        let config = DownloadConfig {
+            url: "https://example.com/file.zip".to_string(),
+            output: file_path.clone(),
+            concurrent: 4,
+            chunk_size: 1024,
+            limit: None,
+            resume: true,
+            show_progress: false,
+        };
+
+        let downloader = Downloader::new(config);
+
+        // 创建 0 字节的文件
+        let file = downloader.create_file(0).await.unwrap();
+        file.sync_all().await.unwrap();
+
+        let metadata = tokio::fs::metadata(&file_path).await.unwrap();
+        assert_eq!(metadata.len(), 0);
+    }
+
+    #[test]
+    fn test_downloader_config_clone() {
+        let config = DownloadConfig {
+            url: "https://example.com/file.zip".to_string(),
+            output: PathBuf::from("test.zip"),
+            concurrent: 8,
+            chunk_size: 2 * 1024 * 1024,
+            limit: Some(1024 * 1024),
+            resume: false,
+            show_progress: false,
+        };
+        let config_clone = config.clone();
+        assert_eq!(config_clone.concurrent, 8);
+        assert_eq!(config_clone.chunk_size, 2 * 1024 * 1024);
+        assert_eq!(config_clone.limit, Some(1024 * 1024));
+        assert_eq!(config_clone.resume, false);
     }
 }

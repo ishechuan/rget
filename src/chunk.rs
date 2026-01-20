@@ -220,7 +220,7 @@ pub fn calculate_num_chunks(file_size: u64, chunk_size: u64) -> usize {
         return 1;
     }
     // 向上取整
-    ((file_size + chunk_size - 1) / chunk_size) as usize
+    file_size.div_ceil(chunk_size) as usize
 }
 
 /// 创建所有下载块
